@@ -22,11 +22,37 @@ async function readEntryJpeg(): Promise<Buffer> {
 }
 
 const jpeg = await readEntryJpeg();
-if (jpeg.length < 1024) {
-  throw new Error(`entry.jpg is unexpectedly small: ${jpeg.length} bytes`);
+if (jpeg.length < 1024 || jpeg.length > 1024 * 1024) {
+  throw new Error(`entry picture has an unexpected size: ${jpeg.length} bytes`);
 }
 if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) {
-  throw new Error("entry.jpg is not a JPEG file");
+  throw new Error("entry picture is not a JPEG file");
+}
+
+// Walk the JPEG markers to the start-of-frame segment and require the
+// contest's exact 1024x1024 frame, so a wrong-sized picture fails here
+// instead of at the gate.
+function jpegDimensions(bytes: Buffer): { width: number; height: number } {
+  let offset = 2;
+  while (offset + 9 < bytes.length) {
+    if (bytes[offset] !== 0xff) break;
+    const marker = bytes[offset + 1];
+    const length = bytes.readUInt16BE(offset + 2);
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      return {
+        height: bytes.readUInt16BE(offset + 5),
+        width: bytes.readUInt16BE(offset + 7),
+      };
+    }
+    if (length < 2) break;
+    offset += 2 + length;
+  }
+  throw new Error("entry picture has no JPEG frame header");
+}
+
+const { width, height } = jpegDimensions(jpeg);
+if (width !== 1024 || height !== 1024) {
+  throw new Error(`entry picture is ${width}x${height}, expected 1024x1024`);
 }
 
 const requestedOutputDir =
@@ -41,8 +67,10 @@ try {
   await mkdir(outputDir, { recursive: true });
 }
 
-const output = join(outputDir, "entry.jpg");
-const temporaryOutput = join(outputDir, `.entry.${process.pid}.tmp.jpg`);
+// The contest gate reads /output/entry.png and accepts a whole PNG or JPEG
+// there, so the JPEG bytes are written under that exact name.
+const output = join(outputDir, "entry.png");
+const temporaryOutput = join(outputDir, `.entry.${process.pid}.tmp.png`);
 try {
   await writeFile(temporaryOutput, jpeg);
   await rename(temporaryOutput, output);
